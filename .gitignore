@@ -1,4 +1,22 @@
+# Python
 __pycache__/
-.env
-models/*.bin
-models/*.npy
+*.pyc
+*.pyo
+
+# Virtual environment
+venv/
+.env/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Large raw data
+data/imdb_raw/
+
+# Model caches
+.cache/
+
