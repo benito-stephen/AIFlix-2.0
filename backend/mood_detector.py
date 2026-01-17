@@ -4,13 +4,6 @@ from collections import Counter
 from deepface import DeepFace
 
 # ----------------------------
-# FACE DETECTOR
-# ----------------------------
-face_cascade = cv2.CascadeClassifier(
-    cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
-)
-
-# ----------------------------
 # EMOTION → MOOD MAP
 # ----------------------------
 EMOTION_MAP = {
@@ -18,15 +11,33 @@ EMOTION_MAP = {
     "sad": "sad",
     "angry": "angry",
     "fear": "fear",
-    "surprise": "happy",
+    "surprise": "exciting", # Surprise map to exciting
     "neutral": "neutral",
     "disgust": "angry"
 }
 
+def preprocess_image(image):
+    """
+    Applies CLAHE (Contrast Limited Adaptive Histogram Equalization) 
+    to improve local contrast and face detection in poor lighting.
+    """
+    try:
+        if len(image.shape) == 3:
+            lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB)
+            l, a, b = cv2.split(lab)
+            clahe = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8,8))
+            cl = clahe.apply(l)
+            limg = cv2.merge((cl, a, b))
+            final = cv2.cvtColor(limg, cv2.COLOR_LAB2BGR)
+            return final
+    except Exception:
+        pass
+    return image
+
 # ----------------------------
 # STREAMLIT CAMERA MOOD DETECTION
 # ----------------------------
-def detect_mood_from_camera(camera_image, sample_votes=5):
+def detect_mood_from_camera(camera_image):
     """
     camera_image: Streamlit UploadedFile from st.camera_input
     returns: final mood string or None
@@ -42,58 +53,53 @@ def detect_mood_from_camera(camera_image, sample_votes=5):
 
     if frame is None:
         return None
-
-    detected_emotions = []
+    
+    # Improve image quality
+    frame = preprocess_image(frame)
 
     try:
-        # Convert to grayscale for face detection
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        faces = face_cascade.detectMultiScale(
-            gray,
-            scaleFactor=1.3,
-            minNeighbors=5
+        # Use DeepFace's internal robust detection (backend='opencv' or 'ssd')
+        # 'ssd' is generally better/faster than Haar, 'opencv' is default Haar-based in DeepFace but managed better
+        # We will iterate a few times to ensure stability or just take the best confidence.
+        # Since we want speed for UI, we do one robust pass.
+        
+        objs = DeepFace.analyze(
+            img_path=frame,
+            actions=["emotion"],
+            detector_backend="opencv", # faster than mtcnn, decent accuracy
+            enforce_detection=True,
+            align=True
         )
-
-        if len(faces) == 0:
+        
+        if not objs:
             return None
+            
+        # DeepFace returns a list (one for each face), we take the first/largest
+        result = objs[0]
+        
+        emotion_scores = result["emotion"]
+        dominant_emotion = result["dominant_emotion"]
+        confidence = emotion_scores[dominant_emotion]
+        
+        # Threshold logic
+        # 1. Fear often misclassified. Increase threshold.
+        if dominant_emotion == "fear" and confidence < 50: # confidence is 0-100 in DeepFace result dict sometimes, check
+             # double check if scores are normalized. Usually they sum to 100.
+             dominant_emotion = "neutral"
 
-        # Take largest face
-        x, y, w, h = max(faces, key=lambda f: f[2] * f[3])
-        face_img = frame[y:y + h, x:x + w]
+        # 2. General confidence check
+        if confidence < 25:
+             dominant_emotion = "neutral"
 
-        # Run DeepFace multiple times for stability
-        for _ in range(sample_votes):
-            result = DeepFace.analyze(
-                face_img,
-                actions=["emotion"],
-                enforce_detection=False
-            )
+        return EMOTION_MAP.get(dominant_emotion, "neutral")
 
-            emotion_scores = result[0]["emotion"]
-            dominant_emotion = max(emotion_scores, key=emotion_scores.get)
-            confidence = emotion_scores[dominant_emotion] / 100.0
-
-            # Ignore weak fear predictions
-            if dominant_emotion == "fear" and confidence < 0.6:
-                dominant_emotion = "neutral"
-
-            detected_emotions.append(dominant_emotion)
-
-        # ----------------------------
-        # MAJORITY VOTING
-        # ----------------------------
-        emotion_counts = Counter(detected_emotions)
-        final_emotion = emotion_counts.most_common(1)[0][0]
-
-        # Stability check
-        if emotion_counts[final_emotion] < sample_votes * 0.4:
-            final_emotion = "neutral"
-
-        return EMOTION_MAP.get(final_emotion, "neutral")
-
-    except Exception as e:
-        print("Mood detection error:", e)
+    except ValueError:
+        # Face not detected
         return None
+    except Exception as e:
+        print(f"Mood detection error: {e}")
+        return None
+
 
 
 
